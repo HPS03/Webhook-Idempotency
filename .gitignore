@@ -1,0 +1,10 @@
+target/
+*.iml
+.idea/
+.vscode/
+*.log
+.env
+.DS_Store
+
+# load-test raw outputs (reports are committed explicitly)
+load-test/results/summary-*.json
