@@ -1,0 +1,42 @@
+server:
+  port: ${SERVER_PORT:8082}
+
+spring:
+  application:
+    name: mock-gateway
+  threads:
+    virtual:
+      enabled: true
+
+gateway:
+  # Where webhooks are delivered (the ingestion API).
+  target-url: ${GATEWAY_TARGET_URL:http://localhost:8080/webhooks/payments}
+  # Shared HMAC secret. Must match webhook.signing-secret in webhook-ingestion.
+  # In production this comes from a secrets manager, never from source control.
+  signing-secret: ${WEBHOOK_SIGNING_SECRET:dev-secret-change-me}
+
+  # The gateway's own retry policy when the receiver fails (5xx / timeout / connection error).
+  delivery:
+    max-attempts: ${GATEWAY_MAX_ATTEMPTS:5}
+    initial-backoff: 200ms
+    max-backoff: 5s
+    connect-timeout: 2s
+    read-timeout: 5s
+    max-in-flight: ${GATEWAY_MAX_IN_FLIGHT:64}
+
+  # Default fault injection; each POST /simulations can override any of these.
+  faults:
+    duplicate-percent: ${GATEWAY_DUPLICATE_PERCENT:30}
+    out-of-order-percent: ${GATEWAY_OUT_OF_ORDER_PERCENT:10}
+    concurrent-duplicate-percent: ${GATEWAY_CONCURRENT_DUPLICATE_PERCENT:5}
+    concurrent-copies: ${GATEWAY_CONCURRENT_COPIES:5}
+    max-retry-delay: ${GATEWAY_MAX_RETRY_DELAY:2s}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
