@@ -1,0 +1,56 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: webhook-ingestion
+  # Each request blocks briefly waiting for Kafka's ack. Virtual threads make that blocking
+  # nearly free, so thousands of concurrent webhooks do not exhaust a 200-thread Tomcat pool.
+  threads:
+    virtual:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    template:
+      observation-enabled: true   # producer timings/traces via Micrometer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # The value serializer (JSON via Spring's ObjectMapper) is set in IngestionConfig.
+      # acks=all + idempotence: the broker de-duplicates producer retries, so a network blip
+      # between ingestion and Kafka cannot itself create duplicate records.
+      acks: all
+      retries: 10
+      properties:
+        enable.idempotence: true
+        # Ordering is preserved with idempotence on as long as this is <= 5.
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        linger.ms: 5
+        # If the broker is unreachable, fail the send within 3s instead of blocking the HTTP
+        # thread for the 60s default while fetching metadata.
+        max.block.ms: 3000
+
+webhook:
+  # Shared HMAC secret with the gateway.
+  signing-secret: ${WEBHOOK_SIGNING_SECRET:dev-secret-change-me}
+  # Reject signatures older (or newer) than this to stop replay of a captured request.
+  timestamp-tolerance: ${WEBHOOK_TIMESTAMP_TOLERANCE:5m}
+
+app:
+  kafka:
+    payment-events-topic: payment-events
+    # Max time an HTTP request waits for Kafka's ack before answering 503.
+    publish-timeout: ${KAFKA_PUBLISH_TIMEOUT:5s}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
