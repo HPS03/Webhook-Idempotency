@@ -1,0 +1,118 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: event-processor
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/webhooks}
+    username: ${DB_USERNAME:webhooks}
+    password: ${DB_PASSWORD:webhooks}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+
+  jpa:
+    # Flyway owns the schema. Hibernate only checks that entities match it and fails fast if not.
+    hibernate:
+      ddl-auto: validate
+    # Never hold a DB connection open for the whole HTTP request.
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  data:
+    redis:
+      # Read by ProcessorConfig to build the RedissonClient (and by Spring's Redis health check).
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: event-processor
+      # Commit offsets ourselves, only after the event is durably processed.
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      # Only see records from committed producer transactions (relevant for the outbox / DLT producer).
+      isolation-level: read_committed
+      max-poll-records: 50
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      # MANUAL: the listener calls Acknowledgment.acknowledge() after successful processing;
+      # acknowledged offsets are committed once the records of the current poll are handled.
+      # A crash before that means redelivery, which idempotent processing makes harmless.
+      ack-mode: manual
+      # One consumer thread per partition (topic has 6 partitions).
+      concurrency: ${KAFKA_LISTENER_CONCURRENCY:3}
+    # Producer used for the DLT and for outbox publishing to order-events.
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Fail fast instead of blocking a consumer/scheduler thread for 60s when Kafka is down.
+        max.block.ms: 5000
+        delivery.timeout.ms: 15000
+        request.timeout.ms: 5000
+
+app:
+  kafka:
+    topics:
+      payment-events: payment-events
+      payment-events-dlt: payment-events.DLT
+      order-events: order-events
+  idempotency:
+    # Layer 1: how long a processed (DONE) eventId is remembered in Redis (24h).
+    # Gateways retry for hours, not days. Anything older still hits Layer 3 (the DB).
+    redis-key-ttl: ${IDEMPOTENCY_REDIS_TTL:24h}
+    # Layer 1 claim (PROCESSING) TTL: how long a crashed worker's claim lingers. Only DONE keys
+    # short-circuit, so this affects efficiency, never correctness.
+    processing-key-ttl: ${IDEMPOTENCY_PROCESSING_TTL:60s}
+    # Layer 2: lock timings.
+    lock-wait-time: ${IDEMPOTENCY_LOCK_WAIT:5s}
+    # Lease auto-expires if this instance dies while holding the lock, so a crash never
+    # deadlocks a payment forever. Must be comfortably longer than worst-case processing time.
+    lock-lease-time: ${IDEMPOTENCY_LOCK_LEASE:30s}
+  parking:
+    # Parked events are normally retried right after their predecessor is applied.
+    # The sweeper is the safety net (crash between commit and drain, predecessor never arrives).
+    sweep-interval: ${PARKING_SWEEP_INTERVAL:10s}
+    initial-retry-delay: 5s
+    max-retry-delay: 5m
+    sweep-batch-size: 100
+    # ~25 minutes of retries with the backoff above before giving up -> dead_letter_events.
+    max-attempts: ${PARKING_MAX_ATTEMPTS:10}
+  retry:
+    # Blocking retries for transient failures (lock timeout, DB/Redis blip): 1s, 2s, 4s,
+    # then the record goes to payment-events.DLT. Non-retryable errors skip straight to the DLT.
+    initial-interval: ${RETRY_INITIAL_INTERVAL:1s}
+    multiplier: 2.0
+    max-interval: 10s
+    max-retries: ${RETRY_MAX_RETRIES:3}
+  outbox:
+    enabled: ${OUTBOX_ENABLED:true}
+    poll-interval: ${OUTBOX_POLL_INTERVAL:500ms}
+    batch-size: 200
+    send-timeout: 10s
+    retention: 7d
+  admin:
+    # Required as X-Admin-Token on /admin/**. Use real auth (OAuth2/mTLS) in production.
+    token: ${ADMIN_TOKEN:dev-admin-token}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
