@@ -1,0 +1,9 @@
+apiVersion: 1
+# Auto-loads every dashboard JSON in /var/lib/grafana/dashboards (added in Phase 6).
+providers:
+  - name: webhook-idempotency
+    folder: Webhooks
+    type: file
+    disableDeletion: false
+    options:
+      path: /var/lib/grafana/dashboards
